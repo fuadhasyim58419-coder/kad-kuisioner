@@ -169,6 +169,68 @@ try {
     error_log("Google Sheets Sync Error: " . $sheetsError);
 }
 
+// Jika penyimpanan gagal total (baik Google Sheets maupun MySQL gagal),
+// JANGAN tampilkan halaman sukses palsu — berikan tombol Coba Kirim Ulang tanpa kehilangan jawaban!
+if (!$sheetsSuccess && !$mysqlSuccess) {
+    $hiddenFields = '';
+    foreach ($_POST as $k => $v) {
+        $hiddenFields .= '<input type="hidden" name="' . htmlspecialchars($k, ENT_QUOTES, 'UTF-8') . '" value="' . htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8') . '">';
+    }
+    echo '<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gagal Mengirim Survei - PT Kaltim Adhiguna Dermaga</title>
+    <link rel="icon" type="image/jpeg" href="assets/img/logo_kad.jpg">
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background: linear-gradient(135deg, rgba(0, 45, 98, 0.92) 0%, rgba(0, 80, 140, 0.85) 55%, rgba(0, 140, 200, 0.76) 100%),
+                        url("assets/img/dermaga_kad.jpg") center/cover no-repeat fixed;
+            min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px;
+        }
+        .card {
+            max-width: 500px; width: 100%; background: #fff; border-radius: 16px;
+            box-shadow: 0 15px 35px rgba(0,0,0,0.25); text-align: center; padding: 30px 22px;
+        }
+        .alert-err {
+            background: #fef2f2; border: 2px solid #ef4444; color: #991b1b;
+            padding: 22px 16px; border-radius: 12px; margin-bottom: 20px;
+        }
+        .err-icon {
+            width: 54px; height: 54px; background: #ef4444; color: #fff; border-radius: 50%;
+            display: inline-flex; align-items: center; justify-content: center;
+            font-size: 1.7rem; font-weight: bold; margin-bottom: 12px;
+        }
+        .alert-err h2 { font-size: 1.25rem; margin-bottom: 8px; }
+        .alert-err p { font-size: 0.9rem; line-height: 1.5; }
+        .btn-retry {
+            display: block; width: 100%; padding: 14px 20px; border: none; cursor: pointer;
+            background: linear-gradient(135deg, #002d62 0%, #005b96 100%); color: #fff;
+            font-weight: 800; font-size: 0.98rem; border-radius: 12px;
+        }
+    </style>
+</head>
+<body>
+    <div class="card">
+        <img src="assets/img/logo_kad.jpg" alt="Logo PT KAD" style="height: 48px; margin-bottom: 14px; object-fit: contain;">
+        <div class="alert-err">
+            <div class="err-icon">!</div>
+            <h2>Pengiriman Data Terganggu</h2>
+            <p>Maaf, jawaban Anda belum berhasil tersimpan karena kendala koneksi server. Seluruh jawaban Anda masih tersimpan sementara — silakan klik tombol di bawah untuk mengirim ulang.</p>
+        </div>
+        <form method="POST" action="proses_survei.php" onsubmit="const b=this.querySelector(\'button\'); b.disabled=true; b.textContent=\'Mengirim ulang...\';">
+            ' . $hiddenFields . '
+            <button type="submit" class="btn-retry">&#128260; Coba Kirim Ulang Sekarang</button>
+        </form>
+    </div>
+</body>
+</html>';
+    exit;
+}
+
 // Menampilkan halaman notifikasi sukses dengan branding Pelindo & PT KAD
 echo '<!DOCTYPE html>
 <html lang="id">

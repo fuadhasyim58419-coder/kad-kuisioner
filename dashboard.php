@@ -115,12 +115,14 @@ $activeSheet = $requestedSheet !== '' ? $requestedSheet : $defaultYearlySheet;
 
 $sheetsService = new GoogleSheetsService($activeSheet);
 $availableSheets = [];
+$sheetsApiError = null;
 
 try {
     // Pastikan tab tahun berjalan ("Data Responden YYYY") otomatis tersedia di Google Sheets
     $sheetsService->pastikanSheetTersedia($defaultYearlySheet);
     $availableSheets = $sheetsService->daftarSemuaSheet();
 } catch (Throwable $e) {
+    $sheetsApiError = $e->getMessage();
     error_log("Google Sheets init notice: " . $e->getMessage());
 }
 
@@ -207,10 +209,15 @@ $sheetsLoaded = false;
 
 try {
     $sheetRows = $sheetsService->ambilSemuaDataSurvei();
-    $rows = $sheetRows;
-    $sheetsLoaded = true;
-    $dataSource = "Google Sheets: " . $activeSheet;
+    if ($sheetsService->getLastError()) {
+        $sheetsApiError = $sheetsApiError ?: $sheetsService->getLastError();
+    } else {
+        $rows = $sheetRows;
+        $sheetsLoaded = true;
+        $dataSource = "Google Sheets: " . $activeSheet;
+    }
 } catch (Throwable $e) {
+    $sheetsApiError = $sheetsApiError ?: $e->getMessage();
     error_log("Gagal membaca Google Sheets: " . $e->getMessage());
 }
 
@@ -1220,6 +1227,15 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
                 &#128202; Jawaban responden baru tahun <?= date('Y') ?> otomatis masuk ke tab <strong><?= htmlspecialchars($defaultYearlySheet) ?></strong>
             </div>
         </section>
+
+        <?php if (!empty($sheetsApiError)): ?>
+            <div class="alert-banner" style="background-color: #fef2f2; border-color: #fecaca; color: #991b1b;">
+                <span>&#9888;</span>
+                <div>
+                    <strong>Koneksi Google Sheets Bermasalah:</strong> <?= htmlspecialchars($sheetsApiError) ?>
+                </div>
+            </div>
+        <?php endif; ?>
 
         <?php if (isset($_GET['msg']) && $_GET['msg'] === 'archive_ok'): ?>
             <div class="alert-banner">

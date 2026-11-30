@@ -1,8 +1,8 @@
 <?php
 // ============================================================================
-// HELPER INTEGRASI GOOGLE SHEETS API (NATIVE PHP STREAM / cURL)
+// HELPER INTEGRASI GOOGLE SHEETS API (NATIVE PHP STREAM / cURL + SERVICE ACCOUNT JWT)
 // PT Kaltim Adhiguna Dermaga
-// Mendukung Tab Tahunan Otomatis ("Data Responden YYYY"), Arsip, & Cloud Vercel
+// Mendukung Service Account Permanen (Anti-Expired), Tab Tahunan Otomatis, & Arsip
 // ============================================================================
 
 if (!ini_get('date.timezone')) {
@@ -12,6 +12,8 @@ if (!ini_get('date.timezone')) {
 }
 
 class GoogleSheetsService {
+    private $serviceAccountEmail;
+    private $serviceAccountPrivateKey;
     private $clientId;
     private $clientSecret;
     private $refreshToken;
@@ -19,6 +21,7 @@ class GoogleSheetsService {
     private $sheetName;
     private $cachedAccessToken = null;
     private $cachedSheetsMap = null;
+    private $lastError = null;
 
     /**
      * Menghasilkan nama tab tahunan otomatis, misal: "Data Responden 2026", "Data Responden 2027", dst.
@@ -39,11 +42,16 @@ class GoogleSheetsService {
                 $lines = @file($envPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
                 if (is_array($lines)) {
                     foreach ($lines as $line) {
-                        if (strpos(trim($line), '#') === 0) continue;
+                        $trimmed = trim($line);
+                        if ($trimmed === '' || strpos($trimmed, '#') === 0) continue;
                         $parts = explode('=', $line, 2);
                         if (count($parts) === 2) {
                             $key = trim($parts[0]);
                             $val = trim($parts[1]);
+                            // Hapus tanda kutip pembungkus jika ada
+                            if (strlen($val) >= 2 && (($val[0] === '"' && substr($val, -1) === '"') || ($val[0] === "'" && substr($val, -1) === "'"))) {
+                                $val = substr($val, 1, -1);
+                            }
                             if (!getenv($key)) {
                                 putenv("$key=$val");
                                 $_ENV[$key] = $val;
@@ -54,7 +62,30 @@ class GoogleSheetsService {
             }
         }
 
-        // Ambil kredensial dari Environment Variables (Vercel / System / .env lokal)
+        // 1. Cek Kredensial Service Account (Prioritas Utama — Permanen & Tidak Pernah Expired!)
+        $saJsonRaw = getenv('GOOGLE_SERVICE_ACCOUNT_JSON') ?: ($_ENV['GOOGLE_SERVICE_ACCOUNT_JSON'] ?? '');
+        $saEmail   = getenv('GOOGLE_SERVICE_ACCOUNT_EMAIL') ?: ($_ENV['GOOGLE_SERVICE_ACCOUNT_EMAIL'] ?? '');
+        $saKey     = getenv('GOOGLE_PRIVATE_KEY') ?: ($_ENV['GOOGLE_PRIVATE_KEY'] ?? '');
+
+        if (!empty($saJsonRaw)) {
+            $decodedJson = json_decode($saJsonRaw, true);
+            if (!is_array($decodedJson)) {
+                // Dukung juga format Base64 dari JSON Service Account
+                $b64 = base64_decode($saJsonRaw, true);
+                if ($b64 !== false) {
+                    $decodedJson = json_decode($b64, true);
+                }
+            }
+            if (is_array($decodedJson)) {
+                $saEmail = $saEmail ?: ($decodedJson['client_email'] ?? '');
+                $saKey   = $saKey ?: ($decodedJson['private_key'] ?? '');
+            }
+        }
+
+        $this->serviceAccountEmail = trim($saEmail);
+        $this->serviceAccountPrivateKey = $this->normalizePrivateKey($saKey);
+
+        // 2. Fallback Kredensial OAuth 2.0 (jika Service Account belum diset)
         $this->clientId      = getenv('GOOGLE_CLIENT_ID') ?: ($_ENV['GOOGLE_CLIENT_ID'] ?? '');
         $this->clientSecret  = getenv('GOOGLE_CLIENT_SECRET') ?: ($_ENV['GOOGLE_CLIENT_SECRET'] ?? '');
         $this->refreshToken  = getenv('GOOGLE_REFRESH_TOKEN') ?: ($_ENV['GOOGLE_REFRESH_TOKEN'] ?? '');
@@ -65,8 +96,28 @@ class GoogleSheetsService {
         $this->sheetName = $custom !== '' ? $custom : self::getDefaultYearlySheetName();
     }
 
+    private function normalizePrivateKey($rawKey) {
+        if (empty($rawKey)) return '';
+        $key = trim($rawKey, " \t\n\r\0\x0B\"'");
+        // Ubah literal "\n" dari env var satu baris menjadi newline asli
+        $key = str_replace(['\\n', "\r\n", "\r"], "\n", $key);
+        return $key;
+    }
+
+    private function base64UrlEncode($data) {
+        return rtrim(strtr(base64_encode($data), '+/', '-_'), '=');
+    }
+
     public function getSheetName() {
         return $this->sheetName;
+    }
+
+    public function getLastError() {
+        return $this->lastError;
+    }
+
+    public function hasServiceAccount() {
+        return !empty($this->serviceAccountEmail) && !empty($this->serviceAccountPrivateKey);
     }
 
     /**
@@ -134,7 +185,9 @@ class GoogleSheetsService {
     }
 
     /**
-     * Mendapatkan Access Token baru dari Google menggunakan Refresh Token
+     * Mendapatkan Access Token dari Google:
+     * 1) Prioritas utama: Google Service Account JWT (RS256) — Permanen & tidak pernah expired!
+     * 2) Fallback: OAuth 2.0 Refresh Token
      */
     private function getAccessToken() {
         if ($this->cachedAccessToken !== null) {
@@ -142,6 +195,68 @@ class GoogleSheetsService {
         }
 
         $tokenUrl = 'https://oauth2.googleapis.com/token';
+
+        // METODE 1: GOOGLE SERVICE ACCOUNT (PERMANEN)
+        if ($this->hasServiceAccount()) {
+            if (!function_exists('openssl_sign')) {
+                throw new Exception("Ekstensi PHP OpenSSL belum aktif untuk autentikasi Service Account.");
+            }
+
+            $now = time();
+            $header = ['alg' => 'RS256', 'typ' => 'JWT'];
+            $claims = [
+                'iss'   => $this->serviceAccountEmail,
+                'scope' => 'https://www.googleapis.com/auth/spreadsheets',
+                'aud'   => $tokenUrl,
+                'iat'   => $now - 30,
+                'exp'   => $now + 3600
+            ];
+
+            $segments = [
+                $this->base64UrlEncode(json_encode($header)),
+                $this->base64UrlEncode(json_encode($claims))
+            ];
+            $signingInput = implode('.', $segments);
+
+            $pkey = @openssl_pkey_get_private($this->serviceAccountPrivateKey);
+            if ($pkey === false) {
+                throw new Exception("Format GOOGLE_PRIVATE_KEY tidak valid. Pastikan berisi PEM private key lengkap.");
+            }
+
+            $signature = '';
+            $signed = @openssl_sign($signingInput, $signature, $pkey, OPENSSL_ALGO_SHA256);
+            if (!$signed) {
+                throw new Exception("Gagal menandatangani token JWT Service Account.");
+            }
+
+            $jwt = $signingInput . '.' . $this->base64UrlEncode($signature);
+
+            $postData = http_build_query([
+                'grant_type' => 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+                'assertion'  => $jwt
+            ]);
+
+            $res = $this->httpRequest(
+                $tokenUrl,
+                'POST',
+                ['Content-Type: application/x-www-form-urlencoded'],
+                $postData
+            );
+
+            $data = json_decode($res['body'], true);
+            if ($res['code'] === 200 && isset($data['access_token'])) {
+                $this->cachedAccessToken = $data['access_token'];
+                return $this->cachedAccessToken;
+            }
+
+            $err = $data['error_description'] ?? $data['error'] ?? 'Gagal mendapatkan access token Service Account';
+            throw new Exception("Google Service Account Error ({$res['code']}): " . $err);
+        }
+
+        // METODE 2: FALLBACK OAUTH 2.0 REFRESH TOKEN
+        if (empty($this->clientId) || empty($this->clientSecret) || empty($this->refreshToken)) {
+            throw new Exception("Kredensial Google Sheets (Service Account atau OAuth) belum dikonfigurasi.");
+        }
 
         $postData = http_build_query([
             'client_id'     => $this->clientId,
@@ -186,6 +301,9 @@ class GoogleSheetsService {
         if ($res['code'] !== 200) {
             $data = json_decode($res['body'], true);
             $msg = $data['error']['message'] ?? 'Gagal mengambil daftar tab Google Sheets';
+            if ($res['code'] === 403 && $this->hasServiceAccount()) {
+                $msg .= " (Pastikan Google Spreadsheet sudah di-Share sebagai Editor ke: {$this->serviceAccountEmail})";
+            }
             throw new Exception("Google Sheets Metadata Error ({$res['code']}): " . $msg);
         }
 
@@ -205,7 +323,8 @@ class GoogleSheetsService {
      * Mengembalikan daftar nama semua tab yang tersedia di Google Spreadsheet
      */
     public function daftarSemuaSheet() {
-        if (empty($this->clientId) || empty($this->clientSecret) || empty($this->refreshToken) || empty($this->spreadsheetId)) {
+        if (empty($this->spreadsheetId)) {
+            $this->lastError = "GOOGLE_SPREADSHEET_ID belum dikonfigurasi.";
             return [$this->sheetName];
         }
 
@@ -214,6 +333,7 @@ class GoogleSheetsService {
             $map = $this->getSheetsMap($accessToken);
             return array_keys($map);
         } catch (Throwable $e) {
+            $this->lastError = $e->getMessage();
             error_log("Gagal membaca daftar sheet: " . $e->getMessage());
             return [$this->sheetName];
         }
@@ -343,8 +463,8 @@ class GoogleSheetsService {
      * Fungsi publik untuk mengirim data survei langsung ke tab tahun berjalan ("Data Responden YYYY")
      */
     public function kirimDataSurvei($surveyData) {
-        if (empty($this->clientSecret) || $this->clientSecret === 'MASUKKAN_CLIENT_SECRET_ANDA_DISINI') {
-            throw new Exception("GOOGLE_CLIENT_SECRET belum diisi di file .env");
+        if (empty($this->spreadsheetId)) {
+            throw new Exception("GOOGLE_SPREADSHEET_ID belum dikonfigurasi.");
         }
 
         $accessToken = $this->getAccessToken();
@@ -385,7 +505,8 @@ class GoogleSheetsService {
      * Membaca semua baris data survei dari tab yang aktif (Mulai baris 2 hingga akhir)
      */
     public function ambilSemuaDataSurvei() {
-        if (empty($this->clientId) || empty($this->clientSecret) || empty($this->refreshToken) || empty($this->spreadsheetId)) {
+        if (empty($this->spreadsheetId)) {
+            $this->lastError = "GOOGLE_SPREADSHEET_ID belum dikonfigurasi.";
             return [];
         }
 
@@ -402,6 +523,12 @@ class GoogleSheetsService {
             );
 
             if ($res['code'] !== 200) {
+                $errBody = json_decode($res['body'], true);
+                $errMsg = $errBody['error']['message'] ?? "HTTP {$res['code']}";
+                if ($res['code'] === 403 && $this->hasServiceAccount()) {
+                    $errMsg .= " (Pastikan Google Spreadsheet sudah di-Share sebagai Editor ke: {$this->serviceAccountEmail})";
+                }
+                $this->lastError = "Google Sheets Read Error ({$res['code']}): " . $errMsg;
                 return [];
             }
 
@@ -442,6 +569,7 @@ class GoogleSheetsService {
             }
             return $rows;
         } catch (Throwable $e) {
+            $this->lastError = $e->getMessage();
             error_log("Gagal membaca Google Sheets: " . $e->getMessage());
             return [];
         }
@@ -452,8 +580,8 @@ class GoogleSheetsService {
      * lalu mengosongkan baris A2:AB pada tab aktif (Header baris 1 tetap dipertahankan).
      */
     public function arsipkanDanResetData() {
-        if (empty($this->clientId) || empty($this->clientSecret) || empty($this->refreshToken) || empty($this->spreadsheetId)) {
-            throw new Exception("Kredensial Google Sheets API belum dikonfigurasi.");
+        if (empty($this->spreadsheetId)) {
+            throw new Exception("GOOGLE_SPREADSHEET_ID belum dikonfigurasi.");
         }
 
         $accessToken = $this->getAccessToken();
@@ -517,8 +645,8 @@ class GoogleSheetsService {
      * Baris 1 (Header kolom) tetap dipertahankan agar struktur tabel tidak rusak.
      */
     public function hapusSemuaDataSurvei() {
-        if (empty($this->clientId) || empty($this->clientSecret) || empty($this->refreshToken) || empty($this->spreadsheetId)) {
-            throw new Exception("Kredensial Google Sheets API belum dikonfigurasi.");
+        if (empty($this->spreadsheetId)) {
+            throw new Exception("GOOGLE_SPREADSHEET_ID belum dikonfigurasi.");
         }
 
         $accessToken = $this->getAccessToken();
