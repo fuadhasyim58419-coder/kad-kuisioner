@@ -1,38 +1,20 @@
 <?php
 ob_start();
+header("Cache-Control: no-store, no-cache, must-revalidate, max-age=0");
+header("Pragma: no-cache");
 
 $is_https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
     || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
 
-// Pastikan direktori session dapat ditulis di lingkungan serverless (misal Vercel /tmp)
-if (session_status() === PHP_SESSION_NONE) {
-    $savePath = session_save_path();
-    if (empty($savePath) || !@is_writable($savePath)) {
-        if (is_dir('/tmp') && is_writable('/tmp')) {
-            @session_save_path('/tmp');
-        }
-    }
-    @session_start();
-}
+$secret_key       = trim((string)(getenv('ADMIN_SECRET') ?: 'pt_kad_stevedoring_secret_2026'));
+$default_username = trim((string)(getenv('ADMIN_USER') ?: 'admin'));
+$default_password = trim((string)(getenv('ADMIN_PASS') ?: 'kad12345'));
 
-$secret_key = getenv('ADMIN_SECRET') ?: 'pt_kad_stevedoring_secret_2026';
-$default_username = getenv('ADMIN_USER') ?: "admin";
-$default_password = getenv('ADMIN_PASS') ?: "kad12345";
-
+$expected_cookie = hash_hmac('sha256', 'kad_admin_authorized_' . $default_username, $secret_key);
 $error = "";
 
-// Cek apakah admin sudah login via Session atau Signed Auth Cookie
-$is_logged = false;
-if (isset($_SESSION['kad_admin_logged']) && $_SESSION['kad_admin_logged'] === true) {
-    $is_logged = true;
-} elseif (isset($_COOKIE['kad_admin_auth'])) {
-    $expected_cookie = hash_hmac('sha256', 'kad_admin_authorized_' . $default_username, $secret_key);
-    if (hash_equals($expected_cookie, $_COOKIE['kad_admin_auth'])) {
-        $_SESSION['kad_admin_logged'] = true;
-        $_SESSION['admin_user'] = $default_username;
-        $is_logged = true;
-    }
-}
+// Cek autentikasi murni via Signed Auth Cookie (100% konsisten lintas Lambda Vercel tanpa session_start!)
+$is_logged = isset($_COOKIE['kad_admin_auth']) && hash_equals($expected_cookie, (string)$_COOKIE['kad_admin_auth']);
 
 if ($is_logged) {
     header("Location: dashboard.php", true, 302);
@@ -43,23 +25,18 @@ if ($is_logged) {
 }
 
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
-    $username = trim($_POST['username'] ?? '');
-    $password = trim($_POST['password'] ?? '');
+    $username = trim((string)($_POST['username'] ?? ''));
+    $password = trim((string)($_POST['password'] ?? ''));
 
     if ($username === $default_username && $password === $default_password) {
-        $_SESSION['kad_admin_logged'] = true;
-        $_SESSION['admin_user'] = $username;
-
-        // Simpan Signed Auth Cookie agar tetap login stabil di serverless lambda instance Vercel
-        $cookie_val = hash_hmac('sha256', 'kad_admin_authorized_' . $username, $secret_key);
-        @setcookie('kad_admin_auth', $cookie_val, [
+        // Kirim HANYA SATU Set-Cookie header agar tidak bentrok di serverless runtime Vercel
+        setcookie('kad_admin_auth', $expected_cookie, [
             'expires'  => time() + (86400 * 7), // 7 hari
             'path'     => '/',
             'secure'   => $is_https,
             'httponly' => true,
             'samesite' => 'Lax'
         ]);
-        @session_write_close();
 
         header("Location: dashboard.php", true, 302);
         if (ob_get_level() > 0) {
@@ -286,12 +263,15 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
             <div class="form-group">
                 <label for="username">Username</label>
-                <input type="text" id="username" name="username" class="form-control" placeholder="Masukkan username" required autofocus>
+                <input type="text" id="username" name="username" class="form-control" placeholder="Masukkan username" autocomplete="username" autocapitalize="none" required autofocus>
             </div>
 
             <div class="form-group">
                 <label for="password">Password</label>
-                <input type="password" id="password" name="password" class="form-control" placeholder="Masukkan password" required>
+                <div style="position: relative;">
+                    <input type="password" id="password" name="password" class="form-control" placeholder="Masukkan password" autocomplete="current-password" style="padding-right: 44px;" required>
+                    <button type="button" onclick="const p=document.getElementById('password'); const s=p.type==='password'; p.type=s?'text':'password'; this.textContent=s?'🙈':'👁️';" title="Lihat / Sembunyikan Password" style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); background: none; border: none; cursor: pointer; font-size: 1.05rem; padding: 4px;">👁️</button>
+                </div>
             </div>
 
             <button type="submit" class="btn-submit">Masuk ke Dashboard &rarr;</button>

@@ -1,43 +1,21 @@
 <?php
 ob_start();
 @date_default_timezone_set('Asia/Makassar'); // WITA (Bontang, Kalimantan Timur)
+header("Cache-Control: no-store, no-cache, must-revalidate, max-age=0");
+header("Pragma: no-cache");
 
 $is_https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
     || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
 
-// Pastikan direktori session dapat ditulis di lingkungan serverless (misal Vercel /tmp)
-if (session_status() === PHP_SESSION_NONE) {
-    $savePath = session_save_path();
-    if (empty($savePath) || !@is_writable($savePath)) {
-        if (is_dir('/tmp') && is_writable('/tmp')) {
-            @session_save_path('/tmp');
-        }
-    }
-    @session_start();
-}
+$secret_key       = trim((string)(getenv('ADMIN_SECRET') ?: 'pt_kad_stevedoring_secret_2026'));
+$default_username = trim((string)(getenv('ADMIN_USER') ?: 'admin'));
+$expected_cookie  = hash_hmac('sha256', 'kad_admin_authorized_' . $default_username, $secret_key);
 
 // ----------------------------------------------------------------------------
-// FITUR LOGOUT ADMIN (DITANGANI LEBIH AWAL AGAR TIDAK PERNAH ERROR & LANGSUNG KEMBALI KE HALAMAN AWAL)
+// FITUR LOGOUT ADMIN (STATELESS — HANYA HAPUS COOKIE AUTH & KEMBALI KE HALAMAN AWAL)
 // ----------------------------------------------------------------------------
 if (isset($_GET['action']) && $_GET['action'] === 'logout') {
-    $_SESSION = [];
-    if (session_status() === PHP_SESSION_ACTIVE) {
-        if (ini_get("session.use_cookies")) {
-            $params = session_get_cookie_params();
-            @setcookie(session_name(), '', [
-                'expires'  => time() - 42000,
-                'path'     => $params["path"] ?: '/',
-                'secure'   => $is_https,
-                'httponly' => true,
-                'samesite' => 'Lax'
-            ]);
-        }
-        @session_destroy();
-        @session_write_close();
-    }
-
-    // Hapus Signed Auth Cookie dengan atribut yang cocok (HTTPS & HTTP fallback)
-    @setcookie('kad_admin_auth', '', [
+    setcookie('kad_admin_auth', '', [
         'expires'  => time() - 3600,
         'path'     => '/',
         'secure'   => $is_https,
@@ -46,8 +24,6 @@ if (isset($_GET['action']) && $_GET['action'] === 'logout') {
     ]);
     unset($_COOKIE['kad_admin_auth']);
 
-    header("Cache-Control: no-store, no-cache, must-revalidate, max-age=0");
-    header("Pragma: no-cache");
     header("Location: index.html", true, 302);
     if (ob_get_level() > 0) {
         @ob_end_clean();
@@ -55,21 +31,9 @@ if (isset($_GET['action']) && $_GET['action'] === 'logout') {
     exit;
 }
 
-$secret_key = getenv('ADMIN_SECRET') ?: 'pt_kad_stevedoring_secret_2026';
-$default_username = getenv('ADMIN_USER') ?: "admin";
-
-// Proteksi Keamanan: Periksa apakah admin sudah login via Session atau Signed Auth Cookie
-$is_logged = false;
-if (isset($_SESSION['kad_admin_logged']) && $_SESSION['kad_admin_logged'] === true) {
-    $is_logged = true;
-} elseif (isset($_COOKIE['kad_admin_auth'])) {
-    $expected_cookie = hash_hmac('sha256', 'kad_admin_authorized_' . $default_username, $secret_key);
-    if (hash_equals($expected_cookie, $_COOKIE['kad_admin_auth'])) {
-        $_SESSION['kad_admin_logged'] = true;
-        $_SESSION['admin_user'] = $default_username;
-        $is_logged = true;
-    }
-}
+// Proteksi Keamanan: Validasi murni via Signed Auth Cookie (100% konsisten dengan login.php)
+$is_logged = isset($_COOKIE['kad_admin_auth']) && hash_equals($expected_cookie, (string)$_COOKIE['kad_admin_auth']);
+$loggedAdminUser = $default_username;
 
 if (!$is_logged) {
     header("Location: login.php", true, 302);
@@ -1198,7 +1162,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
             <img src="assets/img/logo_kad.jpg" alt="Logo PT KAD" style="height: 42px; background: #ffffff; padding: 2px 6px; border-radius: 6px; object-fit: contain;">
             <div>
                 <h1>PT KALTIM ADHIGUNA DERMAGA</h1>
-                <p>Portal Manajemen Kepuasan Pelanggan (Stevedoring) &bull; Login sebagai: <strong><?= htmlspecialchars($_SESSION['admin_user'] ?? 'Admin') ?></strong> <span style="display: inline-block; background: rgba(255,255,255,0.18); font-size: 0.74rem; padding: 2px 8px; border-radius: 4px; margin-left: 6px; font-weight: 600;">&#128225; <?= htmlspecialchars($dataSource) ?></span></p>
+                <p>Portal Manajemen Kepuasan Pelanggan (Stevedoring) &bull; Login sebagai: <strong><?= htmlspecialchars($loggedAdminUser) ?></strong> <span style="display: inline-block; background: rgba(255,255,255,0.18); font-size: 0.74rem; padding: 2px 8px; border-radius: 4px; margin-left: 6px; font-weight: 600;">&#128225; <?= htmlspecialchars($dataSource) ?></span></p>
             </div>
         </div>
         <div class="nav-actions">
