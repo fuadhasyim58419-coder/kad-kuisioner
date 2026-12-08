@@ -317,10 +317,10 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
     fputcsv($output, [], ';');
 
     fputcsv($output, ['A. Jawaban Koresponden (Matriks Kode Jawaban)'], ';');
-    $headRow1 = ['No. Responden', 'Nama Responden', 'Nama Perusahaan', 'Responsiveness', '', '', '', 'Assurance', '', '', '', 'Empathy', '', '', '', 'Reliability', '', '', '', 'Tangibles', '', '', '', 'Total Skor'];
+    $headRow1 = ['No. Responden', 'Nama Responden', 'Nama Perusahaan', 'Responsiveness', '', '', '', 'Assurance', '', '', '', 'Empathy', '', '', '', 'Reliability', '', '', '', 'Tangibles', '', '', '', 'Total Skor', 'Saran / Tanggapan'];
     fputcsv($output, $headRow1, ';');
 
-    $headRow2 = ['', '', '', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', ''];
+    $headRow2 = ['', '', '', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '', ''];
     fputcsv($output, $headRow2, ';');
 
     $no = 1;
@@ -337,6 +337,8 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
             $rowExport[] = scoreToCode($val);
         }
         $rowExport[] = $subtotal;
+        $saranClean = trim((string)($r['saran_masukan'] ?? ''));
+        $rowExport[] = ($saranClean !== '' && $saranClean !== '-') ? $saranClean : '-';
         fputcsv($output, $rowExport, ';');
     }
     fputcsv($output, [], ';');
@@ -680,6 +682,71 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
 
         table.tbl-matrix tr:hover td {
             background-color: #f1f7fc;
+        }
+
+        table.tbl-matrix td.td-comment {
+            white-space: normal;
+            min-width: 220px;
+            max-width: 340px;
+            text-align: left;
+            line-height: 1.45;
+            font-size: 0.82rem;
+            color: var(--text-dark);
+        }
+
+        /* Kartu Saran & Tanggapan Pelanggan */
+        .feedback-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 14px;
+        }
+
+        .feedback-item {
+            background-color: #f8fafc;
+            border: 1px solid var(--border-color);
+            border-left: 4px solid var(--primary-blue);
+            border-radius: 10px;
+            padding: 15px 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .feedback-meta {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .feedback-company {
+            font-size: 0.92rem;
+            font-weight: 800;
+            color: var(--primary-navy);
+            line-height: 1.3;
+        }
+
+        .feedback-author {
+            font-size: 0.78rem;
+            color: var(--text-muted);
+            margin-top: 2px;
+        }
+
+        .feedback-text {
+            font-size: 0.88rem;
+            color: var(--text-dark);
+            line-height: 1.55;
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            padding: 10px 12px;
+        }
+
+        @media (max-width: 768px) {
+            .feedback-grid {
+                grid-template-columns: 1fr;
+            }
         }
 
         .code-sp { color: #059669; font-weight: 800; }
@@ -1433,6 +1500,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
                             <th colspan="4" class="th-dim" style="background-color: #005b96;"><i>Reliability</i></th>
                             <th colspan="4" class="th-dim" style="background-color: #0088cc;"><i>Tangibles</i></th>
                             <th rowspan="2">Total Skor</th>
+                            <th rowspan="2" style="text-align: left; min-width: 220px;">Saran / Tanggapan</th>
                         </tr>
                         <tr>
                             <?php for ($i = 1; $i <= 20; $i++): ?>
@@ -1443,7 +1511,10 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
                     <tbody>
                         <?php if ($N > 0): ?>
                             <?php $no = 1; foreach ($rows as $row): ?>
-                                <?php $userTotal = 0; ?>
+                                <?php
+                                $userTotal = 0;
+                                $saranVal = trim((string)($row['saran_masukan'] ?? ''));
+                                ?>
                                 <tr>
                                     <td><?= $no++ ?></td>
                                     <td style="text-align: left;"><strong><?= htmlspecialchars($row['nama_responden'] ?: '-') ?></strong></td>
@@ -1457,11 +1528,12 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
                                         <td class="<?= $cls ?>"><?= $code ?></td>
                                     <?php endfor; ?>
                                     <td style="font-weight: 800; background-color: #f8fafc; color: var(--primary-navy);"><?= $userTotal ?></td>
+                                    <td class="td-comment"><?= ($saranVal !== '' && $saranVal !== '-') ? nl2br(htmlspecialchars($saranVal)) : '<span style="color: var(--text-muted);">-</span>' ?></td>
                                 </tr>
                             <?php endforeach; ?>
                         <?php else: ?>
                             <tr>
-                                <td colspan="24" style="padding: 30px; color: var(--text-muted);">
+                                <td colspan="25" style="padding: 30px; color: var(--text-muted);">
                                     Belum ada data kuesioner yang masuk.
                                 </td>
                             </tr>
@@ -1469,6 +1541,64 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
                     </tbody>
                 </table>
             </div>
+        </section>
+
+        <!-- E. Daftar Saran, Masukan, dan Tanggapan Pelanggan -->
+        <?php
+        $feedbackList = [];
+        foreach ($rows as $row) {
+            $saranText = trim((string)($row['saran_masukan'] ?? ''));
+            if ($saranText !== '' && $saranText !== '-') {
+                $rowScore = 0;
+                for ($i = 0; $i < 20; $i++) {
+                    $rowScore += (int)($row[$questions[$i]] ?? 0);
+                }
+                $rowPct = ($rowScore / 80) * 100;
+                $feedbackList[] = [
+                    'perusahaan' => $row['nama_perusahaan'] ?: '-',
+                    'responden'  => $row['nama_responden'] ?: '-',
+                    'waktu'      => $row['created_at'] ?? '',
+                    'skor'       => $rowScore,
+                    'persen'     => $rowPct,
+                    'rating'     => getRatingScale($rowPct),
+                    'teks'       => $saranText
+                ];
+            }
+        }
+        ?>
+        <section class="card">
+            <div class="card-header">
+                <h2 class="card-title">&#128172; E. Saran, Masukan, dan Tanggapan Pelanggan</h2>
+                <span style="font-size: 0.84rem; color: var(--text-muted);"><?= count($feedbackList) ?> dari <?= $N ?> Responden Memberikan Tanggapan</span>
+            </div>
+
+            <?php if (!empty($feedbackList)): ?>
+                <div class="feedback-grid">
+                    <?php foreach ($feedbackList as $fb): ?>
+                        <div class="feedback-item">
+                            <div class="feedback-meta">
+                                <div>
+                                    <div class="feedback-company"><?= htmlspecialchars($fb['perusahaan']) ?></div>
+                                    <div class="feedback-author">
+                                        Responden: <strong><?= htmlspecialchars($fb['responden']) ?></strong>
+                                        <?php if (!empty($fb['waktu'])): ?>
+                                            &bull; <?= htmlspecialchars($fb['waktu']) ?>
+                                        <?php endif; ?>
+                                    </div>
+                                </div>
+                                <span class="<?= $fb['rating']['badge'] ?>" style="font-size: 0.74rem; white-space: nowrap;">
+                                    <?= $fb['rating']['code'] ?> &bull; <?= number_format($fb['persen'], 1) ?>%
+                                </span>
+                            </div>
+                            <div class="feedback-text">&ldquo;<?= nl2br(htmlspecialchars($fb['teks'])) ?>&rdquo;</div>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            <?php else: ?>
+                <p style="font-size: 0.88rem; color: var(--text-muted); text-align: center; padding: 18px 0;">
+                    Belum ada saran atau tanggapan tertulis dari responden pada periode ini.
+                </p>
+            <?php endif; ?>
         </section>
 
         <!-- Daftar 20 Butir Instrumen Pertanyaan Resmi -->

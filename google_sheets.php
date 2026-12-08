@@ -649,7 +649,7 @@ class GoogleSheetsService {
                     'tang_2'            => (int)($row[21] ?? 0),
                     'tang_3'            => (int)($row[22] ?? 0),
                     'tang_4'            => (int)($row[23] ?? 0),
-                    'saran_masukan'     => $row[27] ?? ($row[24] ?? '')
+                    'saran_masukan'     => isset($row[27]) ? trim((string)$row[27]) : ''
                 ];
             }
             return $rows;
