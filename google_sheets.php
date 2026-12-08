@@ -471,16 +471,11 @@ class GoogleSheetsService {
         $this->ensureSheetExists($accessToken, $this->sheetName);
         $this->ensureHeaderExists($accessToken);
 
-        $totalSkor = 0;
-        for ($i = 1; $i <= 20; $i++) {
-            $totalSkor += (int)($surveyData["q{$i}"] ?? 0);
-        }
-        $persen = ($totalSkor / 80) * 100;
-
-        if ($persen >= 75.1) $rating = "Sangat Puas (SP)";
-        elseif ($persen >= 50.1) $rating = "Puas (P)";
-        elseif ($persen >= 25.1) $rating = "Cukup Puas (CP)";
-        else $rating = "Tidak Puas (TP)";
+        // Gunakan rumus dinamis Google Sheets (locale Indonesia memakai pemisah ';' & integer threshold agar bebas error locale)
+        // Ambang skor integer dari total maksimal 80: >=61 (>=76.25% SP), >=41 (>=51.25% P), >=21 (>=26.25% CP), <=20 (<=25% TP)
+        $formulaTotal  = '=SUM(INDIRECT("E"&ROW()&":X"&ROW()))';
+        $formulaPersen = '=INDIRECT("Y"&ROW())/80';
+        $formulaRating = '=IF(INDIRECT("Y"&ROW())>=61;"Sangat Puas (SP)";IF(INDIRECT("Y"&ROW())>=41;"Puas (P)";IF(INDIRECT("Y"&ROW())>=21;"Cukup Puas (CP)";"Tidak Puas (TP)")))';
 
         $row = [
             date('Y-m-d H:i:s'),
@@ -492,13 +487,103 @@ class GoogleSheetsService {
             $surveyData['q9'], $surveyData['q10'], $surveyData['q11'], $surveyData['q12'],
             $surveyData['q13'], $surveyData['q14'], $surveyData['q15'], $surveyData['q16'],
             $surveyData['q17'], $surveyData['q18'], $surveyData['q19'], $surveyData['q20'],
-            $totalSkor,
-            number_format($persen, 2) . '%',
-            $rating,
+            $formulaTotal,
+            $formulaPersen,
+            $formulaRating,
             $surveyData['saran_masukan'] ?? '-'
         ];
 
         return $this->appendRowData($accessToken, $row);
+    }
+
+    /**
+     * Mengubah kolom Y (Total Skor), Z (Nilai %), dan AA (Rating Skala) pada semua baris
+     * yang sudah ada menjadi rumus dinamis otomatis + format persentase 0.00% di kolom Z.
+     */
+    public function sinkronkanRumusBarisAda() {
+        $accessToken = $this->getAccessToken();
+        $rows = $this->ambilSemuaDataSurvei();
+        $count = count($rows);
+        if ($count === 0) {
+            return 0;
+        }
+
+        $formulaRows = [];
+        for ($r = 2; $r <= $count + 1; $r++) {
+            $formulaRows[] = [
+                "=SUM(E{$r}:X{$r})",
+                "=Y{$r}/80",
+                "=IF(Y{$r}>=61;\"Sangat Puas (SP)\";IF(Y{$r}>=41;\"Puas (P)\";IF(Y{$r}>=21;\"Cukup Puas (CP)\";\"Tidak Puas (TP)\")))"
+            ];
+        }
+
+        $endRow = $count + 1;
+        $a1 = $this->formatA1Range($this->sheetName, "Y2:AA{$endRow}");
+        $range = urlencode($a1);
+        $url = "https://sheets.googleapis.com/v4/spreadsheets/{$this->spreadsheetId}/values/{$range}?valueInputOption=USER_ENTERED";
+
+        $payload = json_encode([
+            'range'          => $a1,
+            'majorDimension' => 'ROWS',
+            'values'         => $formulaRows
+        ]);
+
+        $res = $this->httpRequest(
+            $url,
+            'PUT',
+            [
+                "Authorization: Bearer {$accessToken}",
+                "Content-Type: application/json"
+            ],
+            $payload
+        );
+
+        if ($res['code'] !== 200) {
+            $result = json_decode($res['body'], true);
+            $msg = $result['error']['message'] ?? 'Gagal memperbarui rumus Google Sheets';
+            throw new Exception("Google Sheets Formula Update Error ({$res['code']}): " . $msg);
+        }
+
+        // Format seluruh kolom Z (index 25) sebagai Persentase 0.00% agar baris lama & baru tampil rapi
+        $map = $this->getSheetsMap($accessToken);
+        if (isset($map[$this->sheetName])) {
+            $sheetId = $map[$this->sheetName];
+            $fmtUrl = "https://sheets.googleapis.com/v4/spreadsheets/{$this->spreadsheetId}:batchUpdate";
+            $fmtPayload = json_encode([
+                'requests' => [
+                    [
+                        'repeatCell' => [
+                            'range' => [
+                                'sheetId'          => $sheetId,
+                                'startRowIndex'    => 1,
+                                'startColumnIndex' => 25,
+                                'endColumnIndex'   => 26
+                            ],
+                            'cell' => [
+                                'userEnteredFormat' => [
+                                    'numberFormat' => [
+                                        'type'    => 'PERCENT',
+                                        'pattern' => '0.00%'
+                                    ]
+                                ]
+                            ],
+                            'fields' => 'userEnteredFormat.numberFormat'
+                        ]
+                    ]
+                ]
+            ]);
+            $this->httpRequest(
+                $fmtUrl,
+                'POST',
+                [
+                    "Authorization: Bearer {$accessToken}",
+                    "Content-Type: application/json"
+                ],
+                $fmtPayload
+            );
+        }
+
+        return $count;
     }
 
     /**
